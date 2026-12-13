@@ -113,9 +113,12 @@
         <button onclick="openGameEditorModal(null)" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm border border-emerald-300/40 shadow transition cursor-pointer">
           <span>➕</span> Añadir juego
         </button>
+        <span id="syncStatus" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-kobold-950/70 text-emerald-200 text-xs font-semibold border border-emerald-400/25">
+          🌿 Guardado local
+        </span>
         <button onclick="openCsvBackupModal()" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-kobold-950/80 hover:bg-kobold-950 text-amber-300 font-semibold text-sm border border-amber-400/40 shadow transition cursor-pointer" title="Descargar CSV/HTML actualizado o importar desde CSV">
           <span>📥</span> CSV / Backup
-          <span id="unsavedDot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse" title="Hay cambios locales sin exportar"></span>
+          <span id="unsavedDot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse hidden" title="Hay cambios locales sin exportar"></span>
         </button>
       </div>
     </div>
@@ -17287,7 +17290,7 @@
   </div>
 
   <!-- CSV / Backup & GitHub Update Modal -->
-      <div id="csvBackupModal" class="fixed inset-0 bg-kobold-950/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div id="csvBackupModal" class="hidden fixed inset-0 bg-kobold-950/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
     <div class="bg-white rounded-3xl max-w-xl w-full p-6 border-2 border-kobold-600 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
       <div class="flex items-center justify-between border-b border-emerald-100 pb-3">
         <div>
@@ -17302,6 +17305,27 @@
       <div id="localStatusBanner" class="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-kobold-900 flex items-center justify-between gap-2">
         <span id="localStatusText">Tienes cambios guardados en este navegador (245 juegos en total). Recuerda descargar el CSV o HTML si quieres actualizar GitHub.</span>
               </div>
+
+      <!-- Live Sync with Google Sheets (Apps Script) -->
+      <div class="p-4 rounded-2xl border border-sky-200 bg-sky-50/70 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <h4 class="font-bold text-sm text-kobold-900 flex items-center gap-1.5">
+            <span>☁️</span> Sincronización en tiempo real con Google Sheets
+          </h4>
+          <span id="sheetSyncBadge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">Sin configurar</span>
+        </div>
+        <p class="text-xs text-slate-600">
+          Conectado vía Google Apps Script: al abrir la web descarga tus juegos automáticamente y cada cambio (añadir, editar o eliminar) se guarda al instante en tu hoja.
+        </p>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" onclick="loadGamesData(true)" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow-xs cursor-pointer transition">
+            🔄 Sincronizar ahora desde el Sheet
+          </button>
+          <button type="button" onclick="pushAllGamesToGoogleSheet()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs cursor-pointer transition">
+            📤 Subir catálogo completo al Sheet
+          </button>
+        </div>
+      </div>
 
       <div class="space-y-3">
         <!-- Download CSV -->
@@ -23078,42 +23102,124 @@
     }
 
 
-    const STORAGE_KEY = "ludoteca_kobold_inventory_v1";
+    // =========================================================================
+    // CONEXIÓN DIRECTA CON GOOGLE SHEETS (VÍA GOOGLE APPS SCRIPT)
+    // Pega aquí la URL /exec obtenida al implementar tu Google Apps Script:
+    // =========================================================================
+    const GOOGLE_SHEET_API_URL = "PEGA_AQUI_TU_URL_DE_GOOGLE_APPS_SCRIPT";
+    const STORAGE_KEY = "ludoteca_kobold_inventory_v2";
     let nextGameUid = 1;
     let hasUnsavedLocalChanges = false;
+
+    function setSyncStatus(text, badgeState = "neutral") {
+      const pill = document.getElementById("syncStatus");
+      if (pill) pill.textContent = text;
+      const badge = document.getElementById("sheetSyncBadge");
+      if (badge) {
+        badge.textContent = text;
+        if (badgeState === "ok") {
+          badge.className = "text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800";
+        } else if (badgeState === "loading") {
+          badge.className = "text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800";
+        } else if (badgeState === "error") {
+          badge.className = "text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800";
+        } else {
+          badge.className = "text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700";
+        }
+      }
+    }
+
+    function isValidAppsScriptUrl() {
+      return typeof GOOGLE_SHEET_API_URL === "string" &&
+        GOOGLE_SHEET_API_URL.startsWith("https://script.google.com/");
+    }
 
     function assignUids(list) {
       return list.map(g => ({
         ...g,
+        id: g.id || ("g-" + (nextGameUid)),
         _uid: g._uid || nextGameUid++
       }));
     }
 
-    function loadGamesFromStorageOrDefault() {
-      try {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            games = assignUids(parsed);
-            hasUnsavedLocalChanges = true;
-            updateUnsavedIndicator();
-            return;
-          }
-        }
-      } catch (e) {
-        console.warn("No se pudo leer localStorage:", e);
+    function sanitizeGameFromSheet(raw) {
+      const slot = normalizeSlotInput(raw.slot || "A1") || "A1";
+      const minP = parseInt(raw.minP, 10) || 1;
+      const maxP = Math.max(minP, parseInt(raw.maxP, 10) || minP);
+      const playersText = raw.playersText
+        ? String(raw.playersText).trim()
+        : (minP === maxP ? `${minP}` : `${minP} - ${maxP}`);
+      const duration = parseInt(raw.duration, 10) || 45;
+      const durationText = raw.durationText
+        ? String(raw.durationText).trim()
+        : `${duration} min`;
+      const theme = String(raw.theme || "General").trim();
+      const subTheme = String(raw.subTheme || theme).trim();
+      const mechanics = Array.isArray(raw.mechanics)
+        ? raw.mechanics.map(m => String(m).trim()).filter(Boolean)
+        : String(raw.mechanics || "Estrategia").split(",").map(m => m.trim()).filter(Boolean);
+      const weight = parseFloat(String(raw.weight || "2.0").replace(",", ".")) || 2.0;
+
+      const ratingRaw = parseFloat(String(raw.bggRating ?? "").replace(",", "."));
+      const bggRating = !isNaN(ratingRaw) && ratingRaw > 0 ? ratingRaw : null;
+
+      const rankClean = String(raw.bggRank ?? "").replace("#", "").replace(/\./g, "").trim();
+      const rankRaw = parseInt(rankClean, 10);
+      const bggRank = !isNaN(rankRaw) && rankRaw > 0 ? rankRaw : null;
+
+      const isExpansion = raw.isExpansion === true ||
+        ["sí", "si", "true", "1"].includes(String(raw.isExpansion || "").trim().toLowerCase()) ||
+        String(raw.bggNote || "").trim().toLowerCase() === "expansión";
+
+      const hasExpansionInside = raw.hasExpansionInside === true ||
+        ["sí", "si", "true", "1"].includes(String(raw.hasExpansionInside || "").trim().toLowerCase());
+
+      let outsideLocation = String(raw.outsideLocation || "").trim();
+      if (outsideLocation === "Kallax") outsideLocation = "";
+      if (!outsideLocation && (slot === "Prestado" || slot === "Biblioteca")) {
+        outsideLocation = slot;
       }
-      games = assignUids([...initialGames, ...outsideKallaxGames]);
-      hasUnsavedLocalChanges = false;
-      updateUnsavedIndicator();
+
+      const item = {
+        id: raw.id ? String(raw.id).trim() : "",
+        slot,
+        title: String(raw.title || "").trim(),
+        minP,
+        maxP,
+        playersText,
+        duration,
+        durationText,
+        theme,
+        subTheme,
+        mechanics: mechanics.length > 0 ? mechanics : ["Estrategia"],
+        weight,
+        bggRating,
+        bggRank
+      };
+
+      const bggNote = String(raw.bggNote || "").trim();
+      if (bggNote) item.bggNote = bggNote;
+      if (isExpansion) {
+        item.isExpansion = true;
+        if (!item.bggNote) item.bggNote = "Expansión";
+      }
+      const baseGame = String(raw.baseGame || "").trim();
+      if (baseGame) item.baseGame = baseGame;
+      if (hasExpansionInside) item.hasExpansionInside = true;
+      const sharedBoxWith = String(raw.sharedBoxWith || "").trim();
+      if (sharedBoxWith) item.sharedBoxWith = sharedBoxWith;
+      if (outsideLocation) item.outsideLocation = outsideLocation;
+      const category = String(raw.category || "").trim();
+      if (category) item.category = category;
+
+      return item;
     }
 
-    function persistGamesLocally() {
+    function persistGamesLocally(markUnsaved = true) {
       try {
         const cleanToSave = games.map(({ _uid, ...rest }) => rest);
         localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanToSave));
-        hasUnsavedLocalChanges = true;
+        hasUnsavedLocalChanges = markUnsaved;
         updateUnsavedIndicator();
       } catch (e) {
         console.warn("Error guardando en localStorage:", e);
@@ -23127,9 +23233,9 @@
       }
       const statusText = document.getElementById("localStatusText");
       if (statusText) {
-        statusText.textContent = hasUnsavedLocalChanges
-          ? `Tienes cambios guardados en este navegador (${games.length} juegos en total). Recuerda descargar el CSV o HTML si quieres actualizar GitHub.`
-          : `Inventario cargado desde el archivo base (${games.length} juegos).`;
+        statusText.textContent = isValidAppsScriptUrl()
+          ? `Inventario sincronizado (${games.length} juegos en total).`
+          : `Inventario local (${games.length} juegos). Configura GOOGLE_SHEET_API_URL para conectar con Google Sheets.`;
       }
     }
 
@@ -23140,6 +23246,104 @@
       applyFilters();
       renderExpansionsPanel();
       renderOutsideKallaxPanel();
+    }
+
+    async function loadGamesData(showAlertOnSuccess = false) {
+      // 1. Carga instantánea desde caché local o inventario base
+      let loadedFromLocal = false;
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            nextGameUid = 1;
+            games = assignUids(parsed.map(sanitizeGameFromSheet).filter(g => g.title));
+            loadedFromLocal = true;
+          }
+        }
+      } catch (e) {
+        console.warn("No se pudo leer localStorage:", e);
+      }
+
+      if (!loadedFromLocal || games.length === 0) {
+        nextGameUid = 1;
+        games = assignUids([...initialGames, ...outsideKallaxGames]);
+      }
+
+      hasUnsavedLocalChanges = false;
+      updateUnsavedIndicator();
+      refreshAllViewsAfterDataChange();
+
+      // 2. Sincronización fluida en segundo plano con Google Apps Script
+      if (!isValidAppsScriptUrl()) {
+        setSyncStatus("🌿 Guardado local (falta URL Script)", "neutral");
+        return;
+      }
+
+      try {
+        setSyncStatus("⏳ Sincronizando Sheet...", "loading");
+        const res = await fetch(https://script.google.com/macros/s/AKfycbzuyfIXlH_SOvhYQ3o_oBpsRKJqiVKfggyunRDcnyknRZZ0Br3qlkJCHfS1qaxISlpx_g/exec);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+
+        if (data.status === "ok" && Array.isArray(data.juegos)) {
+          if (data.juegos.length > 0) {
+            nextGameUid = 1;
+            games = assignUids(data.juegos.map(sanitizeGameFromSheet).filter(g => g.title));
+            persistGamesLocally(false);
+            refreshAllViewsAfterDataChange();
+          }
+          setSyncStatus(`☁️ Conectado al Sheet (${games.length})`, "ok");
+          if (showAlertOnSuccess) {
+            alert(`✅ ¡Sincronizado! ${games.length} juegos cargados desde Google Sheets.`);
+          }
+        } else {
+          throw new Error(data.message || "Respuesta inesperada del Apps Script.");
+        }
+      } catch (err) {
+        console.warn("No se pudo conectar con Google Sheet:", err);
+        setSyncStatus("⚠️ Sin conexión al Sheet", "error");
+        if (showAlertOnSuccess) {
+          alert("⚠️ No se pudo leer el Google Sheet: " + err.message);
+        }
+      }
+    }
+
+    async function sendToGoogleSheet(payload) {
+      if (!isValidAppsScriptUrl()) return true;
+      try {
+        setSyncStatus("⏳ Guardando en Sheet...", "loading");
+        await fetch(GOOGLE_SHEET_API_URL, {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+        setSyncStatus(`☁️ Guardado en Sheet (${games.length})`, "ok");
+        hasUnsavedLocalChanges = false;
+        updateUnsavedIndicator();
+        return true;
+      } catch (err) {
+        console.warn("Error enviando al Google Sheet:", err);
+        setSyncStatus("⚠️ Guardado local (sin red)", "error");
+        return false;
+      }
+    }
+
+    async function pushAllGamesToGoogleSheet() {
+      if (!isValidAppsScriptUrl()) {
+        alert("Primero pega tu URL /exec de Google Apps Script en la constante GOOGLE_SHEET_API_URL del archivo HTML.");
+        return;
+      }
+      if (!confirm(`¿Subir los ${games.length} juegos actuales al Google Sheet? (Reemplazará el contenido de la pestaña para dejarla idéntica a la web)`)) {
+        return;
+      }
+      const cleanList = games.map(({ _uid, ...rest }) => rest);
+      const ok = await sendToGoogleSheet({
+        accion: "reemplazar_todo",
+        juegos: cleanList
+      });
+      if (ok) {
+        alert(`✅ ¡Listo! Se han volcado ${cleanList.length} juegos en tu Google Sheet.`);
+      }
     }
 
     function normalizeSlotInput(raw) {
@@ -23207,7 +23411,7 @@
       document.getElementById("gameEditorModal").classList.add("hidden");
     }
 
-    function saveGameFromEditor(event) {
+    async function saveGameFromEditor(event) {
       event.preventDefault();
       const uidRaw = document.getElementById("editGameUid").value;
       const title = document.getElementById("editTitle").value.trim();
@@ -23234,7 +23438,19 @@
 
       const isOutside = (slot === "Prestado" || slot === "Biblioteca");
 
+      let existingId = "";
+      let existingShared = "";
+      if (uidRaw) {
+        const uid = parseInt(uidRaw, 10);
+        const existing = games.find(item => item._uid === uid);
+        if (existing) {
+          existingId = existing.id || "";
+          existingShared = existing.sharedBoxWith || "";
+        }
+      }
+
       const gameObj = {
+        id: existingId || ("g-" + Date.now()),
         slot,
         title,
         minP,
@@ -23260,6 +23476,9 @@
       if (hasExpansionInside) {
         gameObj.hasExpansionInside = true;
       }
+      if (existingShared) {
+        gameObj.sharedBoxWith = existingShared;
+      }
       if (isOutside) {
         gameObj.outsideLocation = slot;
         gameObj.category = subTheme.split(" · ")[0] || theme;
@@ -23275,22 +23494,35 @@
         games.unshift({ ...gameObj, _uid: nextGameUid++ });
       }
 
-      persistGamesLocally();
+      persistGamesLocally(true);
       closeGameEditorModal();
       refreshAllViewsAfterDataChange();
+
+      await sendToGoogleSheet({
+        accion: uidRaw ? "editar" : "agregar",
+        ...gameObj
+      });
     }
 
-    function deleteCurrentEditingGame() {
+    async function deleteCurrentEditingGame() {
       const uidRaw = document.getElementById("editGameUid").value;
       if (!uidRaw) return;
       const uid = parseInt(uidRaw, 10);
       const target = games.find(item => item._uid === uid);
       if (!target) return;
       if (!confirm(`¿Eliminar "${target.title}" del inventario?`)) return;
+
       games = games.filter(item => item._uid !== uid);
-      persistGamesLocally();
+      persistGamesLocally(true);
       closeGameEditorModal();
       refreshAllViewsAfterDataChange();
+
+      await sendToGoogleSheet({
+        accion: "eliminar",
+        id: target.id || "",
+        title: target.title,
+        slot: target.slot
+      });
     }
 
     function openCsvBackupModal() {
@@ -23313,7 +23545,7 @@
 
     function downloadInventoryCSV() {
       const headers = [
-        "Hueco", "Título", "Jugadores Mín", "Jugadores Máx", "Jugadores Texto",
+        "ID", "Hueco", "Título", "Jugadores Mín", "Jugadores Máx", "Jugadores Texto",
         "Duración (min)", "Duración Texto", "Temática", "Subtemática", "Mecánicas",
         "Complejidad", "Nota BGG", "Rank BGG", "Nota Adicional BGG",
         "Es Expansión", "Juego Base", "Expansión Dentro de Caja",
@@ -23321,6 +23553,7 @@
       ];
 
       const rowsCsv = games.map(g => [
+        g.id || "",
         g.slot || "",
         g.title || "",
         g.minP || "",
@@ -23347,8 +23580,8 @@
       const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
-      a.href = url;
       const dateStr = new Date().toISOString().slice(0, 10);
+      a.href = url;
       a.download = `ludoteca-kobold-${dateStr}.csv`;
       document.body.appendChild(a);
       a.click();
@@ -23358,158 +23591,140 @@
 
     function parseCsvLine(line) {
       const result = [];
-      let cur = "";
+      let current = "";
       let inQuotes = false;
       for (let i = 0; i < line.length; i++) {
         const ch = line[i];
         if (inQuotes) {
           if (ch === '"' && line[i + 1] === '"') {
-            cur += '"';
+            current += '"';
             i++;
           } else if (ch === '"') {
             inQuotes = false;
           } else {
-            cur += ch;
+            current += ch;
           }
         } else {
           if (ch === '"') {
             inQuotes = true;
           } else if (ch === ",") {
-            result.push(cur);
-            cur = "";
+            result.push(current);
+            current = "";
           } else {
-            cur += ch;
+            current += ch;
           }
         }
       }
-      result.push(cur);
+      result.push(current);
       return result;
+    }
+
+    function parseGamesFromCsvText(rawText) {
+      const text = (rawText || "").replace(/^\uFEFF/, "");
+      const lines = text.split(/\r?\n/).filter(l => l.trim() !== "");
+      if (lines.length < 2) return [];
+
+      const headers = parseCsvLine(lines[0]).map(h => h.trim().toLowerCase());
+      const idxOf = (names) => headers.findIndex(h => names.includes(h));
+
+      const iId = idxOf(["id"]);
+      const iSlot = idxOf(["hueco", "slot"]);
+      const iTitle = idxOf(["título", "titulo", "title"]);
+      const iMinP = idxOf(["mín. jugadores", "min. jugadores", "jugadores mín", "jugadores min", "minp"]);
+      const iMaxP = idxOf(["máx. jugadores", "max. jugadores", "jugadores máx", "jugadores max", "maxp"]);
+      const iPText = idxOf(["jugadores", "jugadores texto", "playerstext"]);
+      const iDur = idxOf(["duración (min)", "duracion (min)", "duration"]);
+      const iDurText = idxOf(["duración", "duracion", "duración texto", "duracion texto", "durationtext"]);
+      const iTheme = idxOf(["temática", "tematica", "theme"]);
+      const iSubTheme = idxOf(["subtemática", "subtematica", "subtheme"]);
+      const iMech = idxOf(["mecánicas", "mecanicas", "mechanics"]);
+      const iWeight = idxOf(["peso (bgg)", "complejidad", "weight"]);
+      const iRating = idxOf(["nota bgg", "bggrating"]);
+      const iRank = idxOf(["ranking bgg", "rank bgg", "bggrank"]);
+      const iBggNote = idxOf(["nota adicional bgg", "bggnote"]);
+      const iIsExp = idxOf(["es expansión", "es expansion", "isexpansion", "tipo / expansión"]);
+      const iBase = idxOf(["juego base", "basegame"]);
+      const iExpIn = idxOf(["expansión dentro de caja", "expansion dentro de caja", "hasexpansioninside"]);
+      const iShared = idxOf(["caja compartida con", "sharedboxwith"]);
+      const iOutLoc = idxOf(["zona", "ubicación externa", "ubicacion externa", "outsidelocation"]);
+      const iCat = idxOf(["categoría externa", "categoria externa", "category"]);
+
+      if (iTitle === -1) return [];
+
+      const imported = [];
+      for (let r = 1; r < lines.length; r++) {
+        const cols = parseCsvLine(lines[r]);
+        const title = (cols[iTitle] || "").trim();
+        if (!title) continue;
+
+        imported.push(sanitizeGameFromSheet({
+          id: iId !== -1 ? cols[iId] : ("g-" + r),
+          slot: iSlot !== -1 ? cols[iSlot] : "A1",
+          title,
+          minP: iMinP !== -1 ? cols[iMinP] : 1,
+          maxP: iMaxP !== -1 ? cols[iMaxP] : 1,
+          playersText: iPText !== -1 ? cols[iPText] : "",
+          duration: iDur !== -1 ? cols[iDur] : 45,
+          durationText: iDurText !== -1 ? cols[iDurText] : "",
+          theme: iTheme !== -1 ? cols[iTheme] : "General",
+          subTheme: iSubTheme !== -1 ? cols[iSubTheme] : "",
+          mechanics: iMech !== -1 ? cols[iMech] : "Estrategia",
+          weight: iWeight !== -1 ? cols[iWeight] : 2.0,
+          bggRating: iRating !== -1 ? cols[iRating] : "",
+          bggRank: iRank !== -1 ? cols[iRank] : "",
+          bggNote: iBggNote !== -1 ? cols[iBggNote] : "",
+          isExpansion: iIsExp !== -1 ? cols[iIsExp] : "",
+          baseGame: iBase !== -1 ? cols[iBase] : "",
+          hasExpansionInside: iExpIn !== -1 ? cols[iExpIn] : "",
+          sharedBoxWith: iShared !== -1 ? cols[iShared] : "",
+          outsideLocation: iOutLoc !== -1 ? cols[iOutLoc] : "",
+          category: iCat !== -1 ? cols[iCat] : ""
+        }));
+      }
+      return imported;
     }
 
     function handleCsvUpload(event) {
       const file = event.target.files && event.target.files[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = function(e) {
+      reader.onload = async function(e) {
         try {
-          const text = (e.target.result || "").replace(/^\uFEFF/, "");
-          const lines = text.split(/\r?\n/).filter(l => l.trim() !== "");
-          if (lines.length < 2) {
-            alert("El archivo CSV parece vacío o no tiene filas de juegos.");
-            return;
-          }
-          const headers = parseCsvLine(lines[0]).map(h => h.trim().toLowerCase());
-          const idxOf = (names) => headers.findIndex(h => names.includes(h));
-
-          const iSlot = idxOf(["hueco", "slot"]);
-          const iTitle = idxOf(["título", "titulo", "title"]);
-          const iMinP = idxOf(["jugadores mín", "jugadores min", "minp"]);
-          const iMaxP = idxOf(["jugadores máx", "jugadores max", "maxp"]);
-          const iPText = idxOf(["jugadores texto", "playerstext"]);
-          const iDur = idxOf(["duración (min)", "duracion (min)", "duration"]);
-          const iDurText = idxOf(["duración texto", "duracion texto", "durationtext"]);
-          const iTheme = idxOf(["temática", "tematica", "theme"]);
-          const iSubTheme = idxOf(["subtemática", "subtematica", "subtheme"]);
-          const iMech = idxOf(["mecánicas", "mecanicas", "mechanics"]);
-          const iWeight = idxOf(["complejidad", "weight"]);
-          const iRating = idxOf(["nota bgg", "bggrating"]);
-          const iRank = idxOf(["rank bgg", "bggrank"]);
-          const iBggNote = idxOf(["nota adicional bgg", "bggnote"]);
-          const iIsExp = idxOf(["es expansión", "es expansion", "isexpansion"]);
-          const iBase = idxOf(["juego base", "basegame"]);
-          const iExpIn = idxOf(["expansión dentro de caja", "expansion dentro de caja", "hasexpansioninside"]);
-          const iShared = idxOf(["caja compartida con", "sharedboxwith"]);
-          const iOutLoc = idxOf(["ubicación externa", "ubicacion externa", "outsidelocation"]);
-          const iCat = idxOf(["categoría externa", "categoria externa", "category"]);
-
-          if (iTitle === -1) {
-            alert("No se encontró la columna 'Título' en el CSV.");
-            return;
-          }
-
-          const imported = [];
-          for (let r = 1; r < lines.length; r++) {
-            const cols = parseCsvLine(lines[r]);
-            const title = (cols[iTitle] || "").trim();
-            if (!title) continue;
-            const slot = normalizeSlotInput(iSlot !== -1 ? cols[iSlot] : "A1") || "A1";
-            const minP = parseInt(iMinP !== -1 ? cols[iMinP] : "1", 10) || 1;
-            const maxP = parseInt(iMaxP !== -1 ? cols[iMaxP] : String(minP), 10) || minP;
-            const playersText = (iPText !== -1 && cols[iPText]) ? cols[iPText].trim() : (minP === maxP ? `${minP}` : `${minP} - ${maxP}`);
-            const duration = parseInt(iDur !== -1 ? cols[iDur] : "45", 10) || 45;
-            const durationText = (iDurText !== -1 && cols[iDurText]) ? cols[iDurText].trim() : `${duration} min`;
-            const theme = (iTheme !== -1 && cols[iTheme]) ? cols[iTheme].trim() : "General";
-            const subTheme = (iSubTheme !== -1 && cols[iSubTheme]) ? cols[iSubTheme].trim() : theme;
-            const mechanics = (iMech !== -1 && cols[iMech])
-              ? cols[iMech].split(",").map(m => m.trim()).filter(Boolean)
-              : ["Estrategia"];
-            const weight = parseFloat((iWeight !== -1 ? cols[iWeight] : "2.0").replace(",", ".")) || 2.0;
-            const ratingRaw = parseFloat((iRating !== -1 ? cols[iRating] : "").replace(",", "."));
-            const bggRating = !isNaN(ratingRaw) && ratingRaw > 0 ? ratingRaw : null;
-            const rankRaw = parseInt(iRank !== -1 ? cols[iRank] : "", 10);
-            const bggRank = !isNaN(rankRaw) && rankRaw > 0 ? rankRaw : null;
-            const bggNote = iBggNote !== -1 ? (cols[iBggNote] || "").trim() : "";
-            const isExpStr = (iIsExp !== -1 ? cols[iIsExp] : "").trim().toLowerCase();
-            const isExpansion = (isExpStr === "sí" || isExpStr === "si" || isExpStr === "true" || isExpStr === "1");
-            const baseGame = iBase !== -1 ? (cols[iBase] || "").trim() : "";
-            const expInStr = (iExpIn !== -1 ? cols[iExpIn] : "").trim().toLowerCase();
-            const hasExpansionInside = (expInStr === "sí" || expInStr === "si" || expInStr === "true" || expInStr === "1");
-            const sharedBoxWith = iShared !== -1 ? (cols[iShared] || "").trim() : "";
-            const outsideLocation = iOutLoc !== -1 ? (cols[iOutLoc] || "").trim() : ((slot === "Prestado" || slot === "Biblioteca") ? slot : "");
-            const category = iCat !== -1 ? (cols[iCat] || "").trim() : "";
-
-            const item = {
-              slot, title, minP, maxP, playersText, duration, durationText,
-              theme, subTheme, mechanics, weight, bggRating, bggRank
-            };
-            if (bggNote) item.bggNote = bggNote;
-            if (isExpansion) {
-              item.isExpansion = true;
-              if (!item.bggNote) item.bggNote = "Expansión";
-            }
-            if (baseGame) item.baseGame = baseGame;
-            if (hasExpansionInside) item.hasExpansionInside = true;
-            if (sharedBoxWith) item.sharedBoxWith = sharedBoxWith;
-            if (outsideLocation) item.outsideLocation = outsideLocation;
-            if (category) item.category = category;
-
-            imported.push(item);
-          }
-
+          const imported = parseGamesFromCsvText(e.target.result);
           if (imported.length === 0) {
             alert("No se pudieron leer juegos válidos del CSV.");
             return;
           }
-
           nextGameUid = 1;
           games = assignUids(imported);
-          persistGamesLocally();
+          persistGamesLocally(true);
           refreshAllViewsAfterDataChange();
           closeCsvBackupModal();
           alert(`✅ ¡Importados ${games.length} juegos desde el CSV!`);
+
+          if (isValidAppsScriptUrl() && confirm("¿Quieres sincronizar también estos juegos importados con el Google Sheet?")) {
+            const cleanList = games.map(({ _uid, ...rest }) => rest);
+            await sendToGoogleSheet({ accion: "reemplazar_todo", juegos: cleanList });
+          }
         } catch (err) {
           alert("Error leyendo el archivo CSV: " + err.message);
+        } finally {
+          event.target.value = "";
         }
       };
       reader.readAsText(file, "UTF-8");
     }
 
     function downloadUpdatedHTML() {
-      const kallaxList = [];
-      const outsideList = [];
-      games.forEach(({ _uid, ...rest }) => {
-        if (rest.slot === "Prestado" || rest.slot === "Biblioteca" || rest.outsideLocation) {
-          outsideList.push(rest);
-        } else {
-          kallaxList.push(rest);
-        }
-      });
+      const cleanGames = games.map(({ _uid, ...rest }) => rest);
+      const kallaxList = cleanGames.filter(g => !g.outsideLocation && g.slot !== "Prestado" && g.slot !== "Biblioteca");
+      const outsideList = cleanGames.filter(g => g.outsideLocation || g.slot === "Prestado" || g.slot === "Biblioteca");
 
-      const currentDoc = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
+      const currentDocHtml = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
       const newInitBlock = "const initialGames = " + JSON.stringify(kallaxList, null, 2) + ";";
       const newOutBlock = "const outsideKallaxGames = " + JSON.stringify(outsideList, null, 2) + ";";
 
-      let updatedHtml = currentDoc
+      const updatedHtml = currentDocHtml
         .replace(/const initialGames = \[[\s\S]*?\];(?=\s*const outsideKallaxGames)/, newInitBlock)
         .replace(/const outsideKallaxGames = \[[\s\S]*?\];(?=\s*const confirmedEmptySlots)/, newOutBlock);
 
@@ -23524,8 +23739,8 @@
       URL.revokeObjectURL(url);
     }
 
-    loadGamesFromStorageOrDefault();
     init();
+    loadGamesData(false);
   </script>
 
 </body></html>
