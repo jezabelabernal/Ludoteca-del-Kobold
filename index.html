@@ -23282,7 +23282,7 @@
 
       try {
         setSyncStatus("⏳ Sincronizando Sheet...", "loading");
-        const res = await fetch(https://script.google.com/macros/s/AKfycbzuyfIXlH_SOvhYQ3o_oBpsRKJqiVKfggyunRDcnyknRZZ0Br3qlkJCHfS1qaxISlpx_g/exec);
+       const res = await fetch(GOOGLE_SHEET_API_URL);
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
 
